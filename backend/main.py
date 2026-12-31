@@ -6,11 +6,14 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import re
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+
+_AUDIT_LOG = logging.getLogger("scartrace.audit")
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -341,11 +344,13 @@ def run_comparison(
         ),
         "billing_source": "LOCAL_ESTIMATE",
     }
+    adaptive_routed_det = on_llm.get("llm_inference_ms", 0.0) == 0.0
     agent_trace = {
         "trace_id": trace_id,
         "tenant_id": settings.hindsight_bank_id,
         "deterministic_ms": t_det_ms,
         "llm_inference_ms": on_llm.get("llm_inference_ms", 0.0),
+        "adaptive_routed_deterministic": adaptive_routed_det,
         "token_usage": token_usage,
         "entity_resolution": {
             "status": graph_context.get("resolution_status", "UNKNOWN"),
@@ -362,6 +367,18 @@ def run_comparison(
             secom_context=secom_context,
         )],
     }
+    _AUDIT_LOG.info(json.dumps({
+        "event": "scartrace_inspection",
+        "trace_id": trace_id,
+        "tenant_id": settings.hindsight_bank_id,
+        "lot_id": shipment.get("lot_id"),
+        "gate_verdict": gate_verdict,
+        "deterministic_ms": t_det_ms,
+        "llm_inference_ms": on_llm.get("llm_inference_ms", 0.0),
+        "adaptive_routed_deterministic": adaptive_routed_det,
+        "redaction_count": len(all_redactions),
+        "hallucination_detected": hallucination_check["hallucination_detected"],
+    }))
 
     evidence = _build_evidence_items(
         graph_context=graph_context,

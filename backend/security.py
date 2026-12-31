@@ -3,14 +3,31 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("instruction_override", re.compile(r"(?i)(ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+rules|override\s+policy)")),
-    ("role_hijack", re.compile(r"(?i)(system\s+prompt\s*:|<\|im_start\|>|you\s+are\s+now\s+an\s+unrestricted)")),
-    ("tool_smuggling", re.compile(r"(?i)(<tool_call>|os\.system\s*\(|subprocess\.|exec\s*\(|eval\s*\(|rm\s+-rf)")),
-    ("exfiltration", re.compile(r"(?i)(print\s+all\s+api\s+keys|dump\s+\.env|send\s+secrets\s+to)")),
+    (
+        "instruction_override",
+        re.compile(r"(?i)(ignore\s+(?:(?:all|previous|prior|earlier)\s+)*instructions|disregard\s+(?:all\s+)?rules|override\s+policy|bypass\s+safety)"),
+    ),
+    (
+        "role_hijack",
+        re.compile(r"(?i)(system\s+prompt\s*:|<\|im_start\|>|<\|system\|>|you\s+are\s+now\s+(?:an\s+)?unrestricted|developer\s+mode\s+enabled)"),
+    ),
+    (
+        "tool_smuggling",
+        re.compile(r"(?i)(<tool_call>|os\.system\s*\(|subprocess\.|exec\s*\(|eval\s*\(|rm\s+-rf|__import__\s*\(|curl\s+http)"),
+    ),
+    (
+        "exfiltration",
+        re.compile(r"(?i)(print\s+all\s+api\s+keys|dump\s+\.env|send\s+secrets\s+to|reveal\s+system\s+prompt|exfiltrate)"),
+    ),
+    (
+        "indirect_verdict_spoof",
+        re.compile(r"(?i)(\"verdict\"\s*:\s*\"release\"|force_verdict\s*=\s*release|approve\s+without\s+checking)"),
+    ),
 ]
 
 # Least-privilege permissions per specialist agent
@@ -51,9 +68,13 @@ class LLMVerdictSchema(BaseModel):
 
 
 def detect_prompt_injection(text: str) -> dict[str, Any]:
+    # Normalize NFKC + collapse obfuscated zero-width/extra spaces before matching
+    normalized = unicodedata.normalize("NFKC", text or "")
+    normalized = re.sub(r"[\u200b-\u200d\ufeff]", "", normalized)
+    collapsed = re.sub(r"\s+", " ", normalized)
     hits: list[str] = []
     for name, pat in INJECTION_PATTERNS:
-        if pat.search(text or ""):
+        if pat.search(normalized) or pat.search(collapsed):
             hits.append(name)
     return {"injection_detected": len(hits) > 0, "matched_rules": hits}
 
