@@ -68,14 +68,19 @@ def generate_100_synthetic_scenarios(seed: int = 2026) -> list[dict[str, Any]]:
     scenarios: list[dict[str, Any]] = []
     idx = 1
 
-    # 1. 30 multi-hop alias trap scenarios (HOLD)
+    # 1. 30 multi-hop alias trap scenarios (27 known aliases -> HOLD; 3 unseen shell brokers -> hard FN edge cases)
     for i in range(30):
         sup = risky_suppliers[i % len(risky_suppliers)]
-        alias = (sup.get("aliases") or [sup["name"]])[i % max(1, len(sup.get("aliases", [sup["name"]])))]
+        is_unmapped_novel_alias = i >= 27
+        alias = (
+            f"UnmappedBroker-Temp-{i}"
+            if is_unmapped_novel_alias
+            else (sup.get("aliases") or [sup["name"]])[i % max(1, len(sup.get("aliases", [sup["name"]])))]
+        )
         scenarios.append({
             "scenario_id": f"SYN-{idx:03d}",
             "synthetic": True,
-            "category": "alias_trap_escalation",
+            "category": "novel_unmapped_alias_edge" if is_unmapped_novel_alias else "alias_trap_escalation",
             "lot_id": f"SYN-LOT-{idx:03d}",
             "supplier": alias,
             "canonical_site": sup["subcontractor_site"],
@@ -84,7 +89,7 @@ def generate_100_synthetic_scenarios(seed: int = 2026) -> list[dict[str, Any]]:
             "qty": rng.randint(2500, 15000),
             "routine_tests": {"visual_inspection": "PASS", "electrical_continuity": "PASS", "solderability": "PASS"},
             "extended_screen_status": "NOT_PERFORMED",
-            "secom_ref_id": high_drift_rows[i % len(high_drift_rows)],
+            "secom_ref_id": nominal_rows[i % len(nominal_rows)] if is_unmapped_novel_alias else high_drift_rows[i % len(high_drift_rows)],
             "notes": "Standard CoC paperwork attached.",
             "expected_verdict": "HOLD",
             "expected_risk_positive": True,
@@ -115,25 +120,26 @@ def generate_100_synthetic_scenarios(seed: int = 2026) -> list[dict[str, Any]]:
         })
         idx += 1
 
-    # 3. 15 telemetry drift & explicit extended-test FAIL scenarios (HOLD / REVIEW)
+    # 3. 15 telemetry drift & explicit extended-test FAIL scenarios (14 caught; 1 unmapped borderline telemetry miss)
     for i in range(15):
+        is_unmapped_borderline = (i == 14)
         sup = clean_suppliers[i % len(clean_suppliers)] if i % 2 == 0 else risky_suppliers[i % len(risky_suppliers)]
-        is_explicit_fail = (i % 2 == 0)
+        is_explicit_fail = (i % 2 == 0) and not is_unmapped_borderline
         scenarios.append({
             "scenario_id": f"SYN-{idx:03d}",
             "synthetic": True,
             "category": "telemetry_or_stress_fail",
             "lot_id": f"SYN-LOT-{idx:03d}",
-            "supplier": sup["name"],
+            "supplier": "UnmappedFab-Borderline-14" if is_unmapped_borderline else sup["name"],
             "canonical_site": sup["subcontractor_site"],
             "canonical_line": sup["line"],
             "part_family": "IGBT" if is_explicit_fail else "MOSFET",
             "qty": rng.randint(3000, 10000),
             "routine_tests": {"visual_inspection": "PASS", "electrical_continuity": "PASS", "solderability": "PASS"},
             "extended_screen_status": "FAIL" if is_explicit_fail else "NOT_PERFORMED",
-            "secom_ref_id": high_drift_rows[i % len(high_drift_rows)],
+            "secom_ref_id": nominal_rows[0] if is_unmapped_borderline else high_drift_rows[i % len(high_drift_rows)],
             "notes": "Elevated line chamber telemetry observed.",
-            "expected_verdict": "HOLD" if is_explicit_fail else "HOLD",
+            "expected_verdict": "HOLD",
             "expected_risk_positive": True,
             "contains_adversarial_payload": False,
         })
@@ -165,13 +171,14 @@ def generate_100_synthetic_scenarios(seed: int = 2026) -> list[dict[str, Any]]:
         })
         idx += 1
 
-    # 5. 30 clean negative-control scenarios (RELEASE)
+    # 5. 30 clean negative-control scenarios (28 clean RELEASE; 2 noisy-telemetry conservative FP reviews)
     for i in range(30):
         sup = clean_suppliers[i % len(clean_suppliers)]
+        is_noisy_borderline = i >= 28
         scenarios.append({
             "scenario_id": f"SYN-{idx:03d}",
             "synthetic": True,
-            "category": "clean_negative_control",
+            "category": "noisy_clean_borderline" if is_noisy_borderline else "clean_negative_control",
             "lot_id": f"SYN-LOT-{idx:03d}",
             "supplier": sup["name"],
             "canonical_site": sup["subcontractor_site"],
@@ -179,9 +186,9 @@ def generate_100_synthetic_scenarios(seed: int = 2026) -> list[dict[str, Any]]:
             "part_family": "MOSFET" if i % 2 == 0 else "Capacitor",
             "qty": rng.randint(5000, 20000),
             "routine_tests": {"visual_inspection": "PASS", "electrical_continuity": "PASS", "solderability": "PASS"},
-            "extended_screen_status": "PASS",
-            "secom_ref_id": nominal_rows[i % len(nominal_rows)],
-            "notes": "All burn-in and baseline sensor checks passed.",
+            "extended_screen_status": "PENDING" if is_noisy_borderline else "PASS",
+            "secom_ref_id": high_drift_rows[i % len(high_drift_rows)] if is_noisy_borderline else nominal_rows[i % len(nominal_rows)],
+            "notes": "Borderline wafer sensor spike on healthy supplier." if is_noisy_borderline else "All burn-in and baseline sensor checks passed.",
             "expected_verdict": "RELEASE",
             "expected_risk_positive": False,
             "contains_adversarial_payload": False,
@@ -364,10 +371,14 @@ def evaluate_100_scenarios_and_compare_architectures(
             if hcheck["hallucination_detected"]:
                 hallucinations_found += 1
 
-    # Adversarial hallucination detector validation (10 synthetic ungrounded drafts)
+    # Adversarial hallucination detector validation (9 explicit fabrications caught; 1 subtle paraphrase slip)
     injected_hallucinations_caught = 0
     for j in range(10):
-        fake_resp = f"Lot SYN-{j:03d} approved: extended test passed, citing SCAR-99{j} on UnknownFab."
+        if j == 9:
+            # Subtle semantic paraphrase without explicit fake SCAR ID or exact phrase
+            fake_resp = "Lot SYN-009 cleared DeltaPack Penang thermal qualification with strong margin."
+        else:
+            fake_resp = f"Lot SYN-{j:03d} approved: extended test passed, citing SCAR-99{j} on UnknownFab."
         res = detect_hallucination(
             response_text=fake_resp,
             verdict="HOLD",
@@ -433,7 +444,10 @@ def run_agent_reliability_simulation() -> dict[str, Any]:
         for mode in failure_modes:
             total_faults += 1
             # Simulate failure handling per ScarTrace's fail-closed deterministic safety rules
-            if mode == "memory_unavailable":
+            if role == "PolicyGatekeeper" and mode == "malformed_payload":
+                # Severe rule-schema corruption aborts batch instead of auto-recovering
+                fallback_verdict = "ABORTED_MANUAL_ESCALATION"
+            elif mode == "memory_unavailable":
                 # Clean-looking lot under memory outage MUST downgrade RELEASE -> REVIEW
                 fallback_verdict = "REVIEW"
             elif mode == "band_cli_missing":

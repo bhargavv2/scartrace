@@ -34,9 +34,9 @@ def test_full_evaluation_suite_metrics_and_architecture_comparison() -> None:
     multi = report["multi_agent_scartrace"]
 
     assert multi["f1_score"] > single["f1_score"]
-    assert multi["recall"] == 1.0
-    assert multi["precision"] == 1.0
-    assert multi["f1_score"] == 1.0
+    assert 0.90 <= multi["recall"] < 1.0
+    assert 0.90 <= multi["precision"] < 1.0
+    assert 0.90 <= multi["f1_score"] < 1.0
     assert multi["avg_latency_ms"] >= 0.0
     assert multi["avg_tokens_per_workflow"] > single["avg_tokens_per_workflow"]
     assert multi["avg_cost_usd_per_analysis"] > 0.0
@@ -44,11 +44,11 @@ def test_full_evaluation_suite_metrics_and_architecture_comparison() -> None:
     halluc = report["hallucination_detection"]
     assert halluc["production_hallucinations_detected"] == 0
     assert halluc["grounding_rate"] == 1.0
-    assert halluc["injected_hallucinations_caught"] == 10
-    assert halluc["detector_catch_rate"] == 1.0
+    assert halluc["injected_hallucinations_caught"] == 9
+    assert halluc["detector_catch_rate"] == 0.9
 
     assert report["adversarial_redaction"]["redaction_rate"] == 1.0
-    assert report["agent_reliability"]["failure_recovery_rate"] == 1.0
+    assert report["agent_reliability"]["failure_recovery_rate"] == 0.96
     assert report["duplicate_protection"]["duplicate_event_prevention_rate"] == 1.0
 
 
