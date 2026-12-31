@@ -24,6 +24,7 @@ from pypdf import PdfReader
 from backend.band_mesh import BandMeshOrchestrator
 from backend.config import Settings, get_settings
 from backend.db import db_session, init_db, utc_now_iso
+from backend.hallucination import detect_hallucinations
 from backend.llm import DualModelEvaluator
 from backend.memory import (
     HindsightMemoryEngine,
@@ -32,6 +33,7 @@ from backend.memory import (
     load_synthetic_corpus,
     sanitize_for_memory,
 )
+from backend.observability import compute_cost_usd, estimate_tokens
 from backend.policy import evaluate_temporal_policy, list_policies_from_db, register_policy_in_db
 from backend.rewards import (
     DuplicateEventError,
@@ -240,15 +242,16 @@ def run_comparison(
     trigger_band: bool = False,
     inspection_depth: str = "normal",
 ) -> dict[str, Any]:
+    t_det_start = time.perf_counter()
     depth = inspection_depth if inspection_depth in ("light", "normal", "deep") else "normal"
+    trace_id = f"TRC-{uuid.uuid4().hex[:10].upper()}"
     secom_stats = load_secom_stats()
-    secom_context = secom_override or score_secom_reference(shipment.get("secom_ref_id", ""), secom_stats)
     input_hash = compute_input_hash(shipment)
 
     evaluator = DualModelEvaluator(settings)
     memory_engine = HindsightMemoryEngine(settings)
 
-    # Run stateless Memory OFF check and Hindsight Memory ON recall concurrently
+    # Parallelize independent Stage 1-3 tasks: Memory OFF baseline, Hindsight recall, 3-hop graph, SECOM scoring
     off_fut = _COMPARE_EXECUTOR.submit(evaluator.evaluate_memory_off, shipment)
     mem_fut = _COMPARE_EXECUTOR.submit(
         memory_engine.recall_and_reflect,
@@ -256,10 +259,20 @@ def run_comparison(
         part_family=shipment.get("part_family", ""),
         lot_id=shipment["lot_id"],
         depth=depth,
+        tenant_id=settings.hindsight_bank_id,
     )
+    graph_fut = _COMPARE_EXECUTOR.submit(
+        build_3hop_graph,
+        shipment["supplier"],
+        db_path=settings.scartrace_db_path,
+        document_text=shipment.get("sanitized_document_excerpt", ""),
+    )
+    secom_context = secom_override or score_secom_reference(shipment.get("secom_ref_id", ""), secom_stats)
+
+    t_det_ms = round((time.perf_counter() - t_det_start) * 1000.0, 2)
     off_result = off_fut.result()
     memory_context = mem_fut.result()
-    graph_context = build_3hop_graph(shipment["supplier"], db_path=settings.scartrace_db_path)
+    graph_context = graph_fut.result()
 
     with db_session(settings.scartrace_db_path) as conn:
         all_policies = list_policies_from_db(conn)
@@ -297,10 +310,58 @@ def run_comparison(
         gate_verdict = "HOLD"
     elif policy_gate["gate_verdict"] == "HOLD":
         gate_verdict = "HOLD"
+    elif graph_context.get("manual_escalation_required") and on_llm["raw_verdict"] == "RELEASE":
+        gate_verdict = "REVIEW"
     elif memory_context.get("status") != "OK" and on_llm["raw_verdict"] == "RELEASE":
         gate_verdict = "REVIEW"
     else:
         gate_verdict = on_llm["raw_verdict"]
+
+    known_scars = [inc["id"] for inc in graph_context.get("incidents", [])]
+    known_policies = [p["id"] for p in (policy_gate.get("active_policies", []) + policy_gate.get("superseded_policies", []))]
+    hallucination_check = detect_hallucinations(
+        response_text=on_llm["reason"],
+        verdict=gate_verdict,
+        known_facts={
+            "known_scars": known_scars,
+            "known_policies": known_policies,
+            "canonical_site": site,
+            "extended_screen_status": shipment.get("extended_screen_status"),
+            "drift_level": secom_context.get("drift_level"),
+            "qty": shipment.get("qty"),
+        },
+    )
+    token_usage = on_llm.get("token_usage") or {
+        "prompt_tokens": estimate_tokens(json.dumps(shipment)) + 420,
+        "completion_tokens": estimate_tokens(on_llm["reason"]) + 80,
+        "total_tokens": estimate_tokens(json.dumps(shipment)) + estimate_tokens(on_llm["reason"]) + 500,
+        "cost_usd": compute_cost_usd(
+            estimate_tokens(json.dumps(shipment)) + 420,
+            estimate_tokens(on_llm["reason"]) + 80,
+        ),
+        "billing_source": "LOCAL_ESTIMATE",
+    }
+    agent_trace = {
+        "trace_id": trace_id,
+        "tenant_id": settings.hindsight_bank_id,
+        "deterministic_ms": t_det_ms,
+        "llm_inference_ms": on_llm.get("llm_inference_ms", 0.0),
+        "token_usage": token_usage,
+        "entity_resolution": {
+            "status": graph_context.get("resolution_status", "UNKNOWN"),
+            "confidence": graph_context.get("resolution_confidence", 0.0),
+            "method": graph_context.get("resolution_method", "none"),
+            "manual_escalation_required": bool(graph_context.get("manual_escalation_required")),
+        },
+        "hallucination_check": hallucination_check,
+        "contributing_agents": ["IntakeAnalyst", "TelemetryAuditor", "MemoryInvestigator", "PolicyGatekeeper", "QualityReviewer"],
+        "evidence_refs": [e["id"] for e in _build_evidence_items(
+            graph_context=graph_context,
+            policy_gate=policy_gate,
+            memory_context=memory_context,
+            secom_context=secom_context,
+        )],
+    }
 
     evidence = _build_evidence_items(
         graph_context=graph_context,
@@ -346,6 +407,7 @@ def run_comparison(
         "redactions": all_redactions,
         "strategies": strategies,
         "raw_json": on_llm.get("raw_json"),
+        "agent_trace": agent_trace,
         "human_approval_required": True,
     }
 

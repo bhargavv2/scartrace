@@ -21,6 +21,7 @@ from hindsight_client import Hindsight
 
 from backend.config import Settings
 from backend.db import db_session, utc_now_iso
+from backend.entity_resolution import resolve_supplier_with_confidence
 from backend.policy import evaluate_temporal_policy, list_policies_from_db
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -91,14 +92,25 @@ def build_3hop_graph(
     supplier_query: str,
     *,
     db_path: str | Path,
+    document_text: str = "",
 ) -> dict[str, Any]:
     """Build normalized 3-hop nodes and edges: Distributor -> Parent Holding -> Subcontractor Line -> SCARs & Policies."""
     corpus = load_synthetic_corpus()
-    sup = resolve_supplier_entity(supplier_query, corpus["suppliers"])
+    er = resolve_supplier_with_confidence(
+        supplier_query,
+        corpus["suppliers"],
+        document_text=document_text,
+    )
+    sup = er["supplier"]
     if sup is None:
         return {
             "query": supplier_query,
             "resolved": False,
+            "resolution_status": er["status"],
+            "resolution_confidence": er["confidence"],
+            "resolution_method": er["method"],
+            "manual_escalation_required": er["manual_escalation_required"],
+            "candidates": er["candidates"],
             "hop_path": [],
             "nodes": [],
             "edges": [],
@@ -217,6 +229,11 @@ def build_3hop_graph(
     return {
         "query": supplier_query,
         "resolved": True,
+        "resolution_status": er["status"],
+        "resolution_confidence": er["confidence"],
+        "resolution_method": er["method"],
+        "manual_escalation_required": er["manual_escalation_required"],
+        "candidates": er["candidates"],
         "supplier": sup,
         "hop_path": hop_path,
         "nodes": nodes,
@@ -228,8 +245,8 @@ def build_3hop_graph(
 
 _SHARED_HINDSIGHT_POOL = ThreadPoolExecutor(max_workers=64, thread_name_prefix="hindsight")
 _CACHE_LOCK = threading.Lock()
-_RECALL_CACHE: dict[tuple[str, str, str, str, str], tuple[float, dict[str, Any]]] = {}
-_RECALL_INFLIGHT: dict[tuple[str, str, str, str, str], threading.Event] = {}
+_RECALL_CACHE: dict[tuple[str, str, str, str, str, str], tuple[float, dict[str, Any]]] = {}
+_RECALL_INFLIGHT: dict[tuple[str, str, str, str, str, str], threading.Event] = {}
 _HEALTH_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 
 
@@ -404,6 +421,7 @@ class HindsightMemoryEngine:
         part_family: str,
         lot_id: str,
         depth: str = "normal",
+        tenant_id: str = "default",
     ) -> dict[str, Any]:
         """Execute real Hindsight recall() + reflect() scaled by inspection depth ('light' | 'normal' | 'deep')."""
         query = (
@@ -420,6 +438,7 @@ class HindsightMemoryEngine:
             }
 
         cache_key = (
+            tenant_id.strip().lower() or "default",
             self.settings.hindsight_base_url,
             self.settings.hindsight_bank_id,
             supplier_name.strip().lower(),

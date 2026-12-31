@@ -11,6 +11,8 @@ from typing import Any
 from groq import Groq
 
 from backend.config import Settings
+from backend.observability import CircuitBreaker, compute_cost_usd
+from backend.security import validate_structured_llm_output
 
 _LLM_LOCK = threading.Lock()
 _CLIENT_POOL: dict[tuple[str, float], Groq] = {}
@@ -18,6 +20,7 @@ _MODEL_COOLDOWN: dict[str, float] = {}  # model_name -> monotonic timestamp unti
 _LLM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _LLM_INFLIGHT: dict[str, threading.Event] = {}
 _GROQ_SEM = threading.BoundedSemaphore(16)
+_GROQ_CB = CircuitBreaker("groq", failure_threshold=4, reset_timeout_secs=30.0)
 
 
 def _get_groq_client(api_key: str, timeout: float) -> Groq:
@@ -49,6 +52,8 @@ class DualModelEvaluator:
     def _call_groq(self, system_prompt: str, user_payload: dict[str, Any]) -> dict[str, Any]:
         if not self.is_configured:
             raise RuntimeError("GROQ_API_KEY not configured")
+        if not _GROQ_CB.allow_request():
+            raise RuntimeError("Groq circuit breaker OPEN")
         client = _get_groq_client(self.settings.groq_api_key, self.settings.groq_timeout_secs)
         last_err: Exception | None = None
         candidates: list[str] = []
@@ -72,6 +77,7 @@ class DualModelEvaluator:
         try:
             for model_name in candidates:
                 try:
+                    t_llm = time.perf_counter()
                     resp = client.chat.completions.create(
                         model=model_name,
                         temperature=0,
@@ -81,12 +87,30 @@ class DualModelEvaluator:
                             {"role": "user", "content": json.dumps(user_payload)},
                         ],
                     )
+                    llm_ms = round((time.perf_counter() - t_llm) * 1000.0, 2)
                     content = resp.choices[0].message.content or "{}"
                     parsed = json.loads(content)
+                    ok_schema, _, schema_err = validate_structured_llm_output(parsed)
+                    if not ok_schema:
+                        raise ValueError(f"Invalid LLM output schema: {schema_err}")
+                    usage_obj = getattr(resp, "usage", None)
+                    p_tok = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
+                    c_tok = int(getattr(usage_obj, "completion_tokens", 0) or 0)
+                    t_tok = int(getattr(usage_obj, "total_tokens", p_tok + c_tok) or (p_tok + c_tok))
                     parsed["model_used"] = model_name
+                    parsed["_llm_inference_ms"] = llm_ms
+                    parsed["_token_usage"] = {
+                        "prompt_tokens": p_tok,
+                        "completion_tokens": c_tok,
+                        "total_tokens": t_tok,
+                        "cost_usd": compute_cost_usd(p_tok, c_tok),
+                        "billing_source": "PROVIDER_ACTUAL" if t_tok > 0 else "LOCAL_ESTIMATE",
+                    }
+                    _GROQ_CB.record_success()
                     return parsed
                 except Exception as exc:
                     last_err = exc
+                    _GROQ_CB.record_failure()
                     msg = str(exc)
                     if "429" in msg or "404" in msg or "rate_limit" in msg or "model_not_found" in msg:
                         with _LLM_LOCK:
@@ -280,7 +304,8 @@ class DualModelEvaluator:
         }
 
         groq_error: str | None = None
-        if self.is_configured:
+        skip_llm_for_fast_deterministic = (depth == "light" and policy_gate["gate_verdict"] == "HOLD")
+        if self.is_configured and not skip_llm_for_fast_deterministic:
             ck_on = _cache_key(f"on:{depth}:{hash(self.settings.groq_api_key)}", payload)
             now = time.monotonic()
             leader_on = False
@@ -312,6 +337,8 @@ class DualModelEvaluator:
                     "reason": out.get("reason", "Evaluated with supplier history, safety rules, and factory sensor checks."),
                     "model_used": out.get("model_used"),
                     "degraded": memory_unavailable,
+                    "llm_inference_ms": out.get("_llm_inference_ms", 0.0),
+                    "token_usage": out.get("_token_usage"),
                     "raw_json": out,
                 }
                 with _LLM_LOCK:
