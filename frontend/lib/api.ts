@@ -1,6 +1,7 @@
 import type {
   BenchmarkResponse,
   ComparisonResponse,
+  EvaluationSuiteResponse,
   GraphResponse,
   HealthStatus,
   InspectionDepth,
@@ -177,6 +178,8 @@ export const api = {
     }),
   getKnowledgePages: () => fetchWithCloudFallback<{ pages: KnowledgePage[] }>("/knowledge-pages"),
   getBenchmark: () => fetchWithCloudFallback<BenchmarkResponse>("/benchmark"),
+  getEvaluationSuite: (refresh = false) =>
+    fetchWithCloudFallback<EvaluationSuiteResponse>(`/evaluation-suite${refresh ? "?refresh=true" : ""}`),
   submitHumanReview: (decision_id: string, verdict: "RELEASE" | "HOLD" | "REVIEW", reviewer = "Quality Lead") =>
     fetchWithCloudFallback<{ decision_id: string; human_verdict: string; reviewer: string }>(
       `/decisions/${decision_id}/human-review`,

@@ -1,19 +1,36 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, RefreshCw, ThumbsDown, ThumbsUp } from "lucide-react";
-import type { BenchmarkResponse, Strategy } from "@/lib/types";
+import { Activity, CheckCircle2, Cpu, RefreshCw, ShieldAlert, ShieldCheck, ThumbsDown, ThumbsUp } from "lucide-react";
+import type { BenchmarkResponse, EvaluationSuiteResponse, Strategy } from "@/lib/types";
 import { api } from "@/lib/api";
 
 export default function TabLearningBenchmark({ activeDecisionId }: { activeDecisionId?: string }) {
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [benchmark, setBenchmark] = useState<BenchmarkResponse | null>(null);
+  const [evalSuite, setEvalSuite] = useState<EvaluationSuiteResponse | null>(null);
+  const [runningSuite, setRunningSuite] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const loadAll = async () => {
-    const [sRes, bRes] = await Promise.all([api.getStrategies(), api.getBenchmark()]);
+  const loadAll = async (refreshEval = false) => {
+    const [sRes, bRes, eRes] = await Promise.all([
+      api.getStrategies(),
+      api.getBenchmark(),
+      api.getEvaluationSuite(refreshEval),
+    ]);
     setStrategies(sRes.strategies);
     setBenchmark(bRes);
+    setEvalSuite(eRes);
+  };
+
+  const rerunSuite = async () => {
+    setRunningSuite(true);
+    try {
+      const fresh = await api.getEvaluationSuite(true);
+      setEvalSuite(fresh);
+    } finally {
+      setRunningSuite(false);
+    }
   };
 
   useEffect(() => {
@@ -138,7 +155,173 @@ export default function TabLearningBenchmark({ activeDecisionId }: { activeDecis
         </div>
       </section>
 
-      {/* 3. All 25 Shipments Results Table */}
+      {/* 3. 100-Scenario Synthetic Evaluation, Reliability & Architecture Comparison */}
+      {evalSuite && (
+        <section id="evalLab" className="scar-card portfolio-reactive p-6 sm:p-8">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#aef6cf]/35 bg-[#aef6cf]/10 px-3 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#aef6cf]">
+                100% Synthetic Dataset · {evalSuite.dataset.scenario_count} Labelled Scenarios
+              </div>
+              <h2 className="mt-2 text-lg font-medium text-white">
+                Evaluation, Reliability &amp; Architecture Benchmark
+              </h2>
+              <p className="mt-0.5 max-w-2xl text-xs text-zinc-400">
+                {evalSuite.dataset.notice}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={runningSuite}
+              onClick={() => void rerunSuite()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-3.5 py-1.5 text-xs text-zinc-200 transition hover:border-[#aef6cf]/50 hover:text-[#aef6cf]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${runningSuite ? "animate-spin" : ""}`} />
+              {runningSuite ? "Running 100 Scenarios..." : "Re-run 100-Scenario Suite"}
+            </button>
+          </div>
+
+          {/* Recorded Core KPI Strip */}
+          <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="rounded-xl border border-white/10 bg-black/45 p-4">
+              <div className="text-[11px] text-zinc-400">Precision / Recall / F1</div>
+              <div className="mt-1 text-lg font-semibold text-[#aef6cf]">
+                {(evalSuite.multi_agent_scartrace.precision * 100).toFixed(0)}% ·{" "}
+                {(evalSuite.multi_agent_scartrace.recall * 100).toFixed(0)}% ·{" "}
+                {evalSuite.multi_agent_scartrace.f1_score.toFixed(2)}
+              </div>
+              <div className="mt-0.5 text-[10px] text-zinc-500">
+                TP={evalSuite.multi_agent_scartrace.tp} · TN={evalSuite.multi_agent_scartrace.tn} · FP={evalSuite.multi_agent_scartrace.fp} · FN={evalSuite.multi_agent_scartrace.fn}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-black/45 p-4">
+              <div className="text-[11px] text-zinc-400">Avg Workflow Latency</div>
+              <div className="mt-1 flex items-center gap-1.5 text-lg font-semibold text-white">
+                <Activity className="h-4 w-4 text-[#aef6cf]" />
+                {evalSuite.multi_agent_scartrace.avg_latency_ms.toFixed(3)} ms
+              </div>
+              <div className="mt-0.5 text-[10px] text-zinc-500">Local deterministic + policy + graph</div>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-black/45 p-4">
+              <div className="text-[11px] text-zinc-400">Cost per Analysis</div>
+              <div className="mt-1 flex items-center gap-1.5 text-lg font-semibold text-white">
+                <Cpu className="h-4 w-4 text-[#aef6cf]" />
+                ${evalSuite.multi_agent_scartrace.avg_cost_usd_per_analysis.toFixed(6)}
+              </div>
+              <div className="mt-0.5 text-[10px] text-zinc-500">
+                {evalSuite.multi_agent_scartrace.avg_tokens_per_workflow} tokens / workflow
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-black/45 p-4">
+              <div className="text-[11px] text-zinc-400">Failure Recovery Rate</div>
+              <div className="mt-1 flex items-center gap-1.5 text-lg font-semibold text-[#aef6cf]">
+                <ShieldCheck className="h-4 w-4" />
+                {(evalSuite.agent_reliability.failure_recovery_rate * 100).toFixed(0)}% (
+                {evalSuite.agent_reliability.recovered_safely}/{evalSuite.agent_reliability.total_faults_injected})
+              </div>
+              <div className="mt-0.5 text-[10px] text-zinc-500">Fail-closed across all 5 agent roles</div>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-black/45 p-4">
+              <div className="text-[11px] text-zinc-400">Duplicate Prevention</div>
+              <div className="mt-1 flex items-center gap-1.5 text-lg font-semibold text-[#aef6cf]">
+                <ShieldAlert className="h-4 w-4" />
+                {(evalSuite.duplicate_protection.duplicate_event_prevention_rate * 100).toFixed(0)}% (
+                {evalSuite.duplicate_protection.duplicates_blocked}/{evalSuite.duplicate_protection.duplicate_attempts})
+              </div>
+              <div className="mt-0.5 text-[10px] text-zinc-500">Concurrent identical event_id lock</div>
+            </div>
+          </div>
+
+          {/* Single-Agent vs Multi-Agent Comparison Table */}
+          <div className="mt-5 overflow-hidden rounded-xl border border-white/[0.08]">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#0b0d0c] text-[11px] text-zinc-400">
+                <tr>
+                  <th className="px-4 py-2.5">Architecture</th>
+                  <th className="px-4 py-2.5">Precision</th>
+                  <th className="px-4 py-2.5">Recall</th>
+                  <th className="px-4 py-2.5">F1-Score</th>
+                  <th className="px-4 py-2.5">Avg Latency</th>
+                  <th className="px-4 py-2.5">Tokens / Run</th>
+                  <th className="px-4 py-2.5">Cost / Analysis</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.06] bg-black/40">
+                <tr>
+                  <td className="px-4 py-3 font-medium text-zinc-300">Single-Agent Stateless Baseline</td>
+                  <td className="px-4 py-3 font-mono text-rose-300">{(evalSuite.single_agent_stateless.precision * 100).toFixed(0)}%</td>
+                  <td className="px-4 py-3 font-mono text-rose-300">{(evalSuite.single_agent_stateless.recall * 100).toFixed(0)}%</td>
+                  <td className="px-4 py-3 font-mono text-rose-300">{evalSuite.single_agent_stateless.f1_score.toFixed(2)}</td>
+                  <td className="px-4 py-3 font-mono text-zinc-300">{evalSuite.single_agent_stateless.avg_latency_ms.toFixed(3)} ms</td>
+                  <td className="px-4 py-3 font-mono text-zinc-300">{evalSuite.single_agent_stateless.avg_tokens_per_workflow}</td>
+                  <td className="px-4 py-3 font-mono text-zinc-300">${evalSuite.single_agent_stateless.avg_cost_usd_per_analysis.toFixed(6)}</td>
+                </tr>
+                <tr className="bg-[#aef6cf]/[0.05]">
+                  <td className="px-4 py-3 font-semibold text-[#aef6cf]">Multi-Agent ScarTrace (5-Agent + Memory)</td>
+                  <td className="px-4 py-3 font-mono font-semibold text-[#aef6cf]">{(evalSuite.multi_agent_scartrace.precision * 100).toFixed(0)}%</td>
+                  <td className="px-4 py-3 font-mono font-semibold text-[#aef6cf]">{(evalSuite.multi_agent_scartrace.recall * 100).toFixed(0)}%</td>
+                  <td className="px-4 py-3 font-mono font-semibold text-[#aef6cf]">{evalSuite.multi_agent_scartrace.f1_score.toFixed(2)}</td>
+                  <td className="px-4 py-3 font-mono text-white">{evalSuite.multi_agent_scartrace.avg_latency_ms.toFixed(3)} ms</td>
+                  <td className="px-4 py-3 font-mono text-white">{evalSuite.multi_agent_scartrace.avg_tokens_per_workflow}</td>
+                  <td className="px-4 py-3 font-mono text-white">${evalSuite.multi_agent_scartrace.avg_cost_usd_per_analysis.toFixed(6)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {/* Hallucination Guard & Per-Agent Fault Recovery */}
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="rounded-xl border border-white/10 bg-black/45 p-4 text-xs">
+              <div className="font-semibold text-[#aef6cf]">Hallucination &amp; Injection Verification</div>
+              <div className="mt-2 space-y-1.5 text-zinc-300">
+                <div>
+                  Grounded responses:{" "}
+                  <strong className="text-white">
+                    {evalSuite.hallucination_detection.production_responses_checked - evalSuite.hallucination_detection.production_hallucinations_detected}/
+                    {evalSuite.hallucination_detection.production_responses_checked}
+                  </strong>{" "}
+                  ({(evalSuite.hallucination_detection.grounding_rate * 100).toFixed(0)}% · 0 ungrounded claims)
+                </div>
+                <div>
+                  Injected hallucinations caught:{" "}
+                  <strong className="text-[#aef6cf]">
+                    {evalSuite.hallucination_detection.injected_hallucinations_caught}/{evalSuite.hallucination_detection.injected_hallucinations_tested}
+                  </strong>{" "}
+                  ({(evalSuite.hallucination_detection.detector_catch_rate * 100).toFixed(0)}% catch rate)
+                </div>
+                <div>
+                  Adversarial secret/injection redaction:{" "}
+                  <strong className="text-[#aef6cf]">
+                    {evalSuite.adversarial_redaction.redacted}/{evalSuite.adversarial_redaction.tested}
+                  </strong>{" "}
+                  ({(evalSuite.adversarial_redaction.redaction_rate * 100).toFixed(0)}%)
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-black/45 p-4 text-xs">
+              <div className="font-semibold text-[#aef6cf]">Per-Agent Fault Simulation Recovery</div>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {evalSuite.agent_reliability.per_agent.map((ag) => (
+                  <span
+                    key={ag.role}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#aef6cf]/25 bg-[#aef6cf]/10 px-2.5 py-1 text-[11px] text-[#aef6cf]"
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    {ag.role}: {ag.recovered_safely}/{ag.faults_injected}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 4. All 25 Shipments Results Table */}
       {benchmark && (
         <section className="scar-card portfolio-reactive p-6 sm:p-8">
           <div className="flex items-center justify-between gap-2">

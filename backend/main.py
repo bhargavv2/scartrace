@@ -876,6 +876,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
         return _cached_singleflight("benchmark", 30.0, _compute_bench)
 
+    @app.get("/evaluation-suite")
+    def evaluation_suite(refresh: bool = False) -> dict[str, Any]:
+        from backend.eval_suite import run_full_evaluation_suite
+
+        if refresh:
+            with app_lock:
+                ttl_cache.pop("evaluation_suite", None)
+        return _cached_singleflight("evaluation_suite", 30.0, run_full_evaluation_suite)
+
     @app.post("/decisions/{decision_id}/human-review")
     def human_review(decision_id: str, req: HumanReviewRequest) -> dict[str, Any]:
         verdict = req.verdict.upper()

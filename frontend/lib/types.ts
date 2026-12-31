@@ -244,3 +244,59 @@ export interface KnowledgePage {
   hindsight_status: string;
   markdown: string;
 }
+
+export interface ArchitectureEvalMetrics {
+  tp: number;
+  fp: number;
+  tn: number;
+  fn: number;
+  precision: number;
+  recall: number;
+  f1_score: number;
+  accuracy: number;
+  avg_latency_ms: number;
+  avg_tokens_per_workflow: number;
+  avg_cost_usd_per_analysis: number;
+  total_cost_usd_100_runs?: number;
+}
+
+export interface EvaluationSuiteResponse {
+  dataset: {
+    dataset_classification: string;
+    synthetic: boolean;
+    scenario_count: number;
+    notice: string;
+  };
+  single_agent_stateless: ArchitectureEvalMetrics;
+  multi_agent_scartrace: ArchitectureEvalMetrics;
+  hallucination_detection: {
+    production_responses_checked: number;
+    production_hallucinations_detected: number;
+    grounding_rate: number;
+    injected_hallucinations_tested: number;
+    injected_hallucinations_caught: number;
+    detector_catch_rate: number;
+  };
+  adversarial_redaction: {
+    tested: number;
+    redacted: number;
+    redaction_rate: number;
+  };
+  agent_reliability: {
+    total_faults_injected: number;
+    recovered_safely: number;
+    failure_recovery_rate: number;
+    per_agent: Array<{
+      role: string;
+      faults_injected: number;
+      recovered_safely: number;
+      recovery_rate: number;
+    }>;
+  };
+  duplicate_protection: {
+    unique_events_submitted: number;
+    duplicate_attempts: number;
+    duplicates_blocked: number;
+    duplicate_event_prevention_rate: number;
+  };
+}
