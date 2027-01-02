@@ -15,6 +15,7 @@ __pycache__/
 
 # Raw large datasets (>100MB NASA IGBT zip)
 data/raw/*.zip
+!data/raw/secom.zip
 data/raw/*.csv
 data/raw/*.data
 
@@ -30,3 +31,4 @@ frontend/build/
 
 # Root dataset archives
 *.zip
+!data/raw/secom.zip
