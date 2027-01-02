@@ -17,7 +17,7 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest pytest-asyncio
+          pip install -r backend/requirements.txt
       - name: Run full pytest suite (security, parity, SECOM, concurrency, eval)
         run: |
           PYTHONPATH=. pytest -v
